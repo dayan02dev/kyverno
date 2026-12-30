@@ -274,6 +274,9 @@ func processVAPWithClient(policy *admissionregistrationv1.ValidatingAdmissionPol
 				vapLogger.Error(err, "failed to collect params for validatingadmissionpolicy", "policy", policy.GetName(), "binding", binding.GetName(), "resource", resPath)
 				return er, err
 			}
+			if len(params) == 0 {
+				continue
+			}
 
 			// a selector being present in the binding is the only case in which params will contain more than 1 entry
 			var matchedParams runtime.Object
