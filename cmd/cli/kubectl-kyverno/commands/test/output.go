@@ -188,9 +188,11 @@ func printTestResult(
 			trigger = responses.TriggerByOperation[test.Operation]
 		}
 		var resources []string
-		// The test specifies certain resources to check, results will be checked for those resources only
-		if test.Resources != nil {
+		// The test specifies certain resources to check, results will be checked for those resources only.
+		// A listed resource that matches no response is kept as is, so it is reported as not found.
+		if len(test.Resources) > 0 || len(test.ResourceSpecs) > 0 {
 			for _, r := range test.Resources {
+				matched := len(resources)
 				for _, m := range []map[string][]engineapi.EngineResponse{responses.Target, trigger} {
 					for resourceGVKAndName := range m {
 						if r == resourceGVKAndName {
@@ -211,8 +213,12 @@ func printTestResult(
 						}
 					}
 				}
+				if len(resources) == matched {
+					resources = append(resources, r)
+				}
 			}
 			for _, resourceSpec := range test.ResourceSpecs {
+				matched := len(resources)
 				for _, m := range []map[string][]engineapi.EngineResponse{responses.Target, trigger} {
 					for resourceGVKAndName := range m {
 						nameParts := strings.SplitN(resourceGVKAndName, ",", 4)
@@ -236,11 +242,16 @@ func printTestResult(
 						}
 					}
 				}
+				if len(resources) == matched {
+					apiVersion := resourceSpec.Version
+					if resourceSpec.Group != "" {
+						apiVersion = resourceSpec.Group + "/" + apiVersion
+					}
+					resources = append(resources, strings.Join([]string{apiVersion, resourceSpec.Kind, resourceSpec.Namespace, resourceSpec.Name}, ","))
+				}
 			}
-		}
-
-		// The test specifies no resources, check all results
-		if len(resources) == 0 {
+		} else {
+			// The test specifies no resources, check all results
 			for r := range responses.Target {
 				resources = append(resources, r)
 			}

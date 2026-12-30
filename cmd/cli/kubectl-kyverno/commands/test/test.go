@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
@@ -464,6 +465,14 @@ func runTest(ctx context.Context, out io.Writer, testCase test.TestCase, registr
 		}
 		if res.IsDeletingPolicy {
 			return nil, fmt.Errorf("invalid test result for policy %s: operation is not supported for deleting policies", res.Policy)
+		}
+		for _, r := range res.Resources {
+			if slices.Contains(testCase.Test.JSONPayloads, r) {
+				return nil, fmt.Errorf("invalid test result for policy %s: operation is not supported for JSON payload %s", res.Policy, r)
+			}
+		}
+		if len(res.Resources) == 0 && len(res.ResourceSpecs) == 0 && len(testCase.Test.Resources) == 0 && len(testCase.Test.JSONPayloads) > 0 {
+			return nil, fmt.Errorf("invalid test result for policy %s: operation is not supported for JSON payloads", res.Policy)
 		}
 		explicitOperations.Insert(res.Operation)
 	}
