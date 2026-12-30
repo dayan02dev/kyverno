@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/kyverno/kyverno/pkg/config"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -115,7 +117,7 @@ func InitMetrics(
 		metricsServerMux.Handle(config.MetricsPath, promhttp.InstrumentMetricHandler(
 			prometheus.DefaultRegisterer,
 			promhttp.HandlerFor(
-				prometheus.Gatherers{prometheus.DefaultGatherer, crmetrics.Registry},
+				uniqueGatherers{prometheus.DefaultGatherer, crmetrics.Registry},
 				promhttp.HandlerOpts{},
 			),
 		))
@@ -169,4 +171,31 @@ func InitMetrics(
 	}
 
 	return metricsConfig, tlsProvider, metricsServerMux, nil, nil
+}
+
+// uniqueGatherers merges gatherers like prometheus.Gatherers, but skips a metric
+// family already gathered by an earlier gatherer. controller-runtime registers its
+// own Go and process collectors in crmetrics.Registry, which the default registry
+// already has; prometheus.Gatherers rejects those duplicates and the handler
+// answers every scrape with HTTP 500.
+type uniqueGatherers []prometheus.Gatherer
+
+func (g uniqueGatherers) Gather() ([]*dto.MetricFamily, error) {
+	var families []*dto.MetricFamily
+	seen := map[string]struct{}{}
+	var errs prometheus.MultiError
+	for _, gatherer := range g {
+		mfs, err := gatherer.Gather()
+		errs.Append(err)
+		for _, mf := range mfs {
+			if _, ok := seen[mf.GetName()]; ok {
+				continue
+			}
+			seen[mf.GetName()] = struct{}{}
+			families = append(families, mf)
+		}
+	}
+	// keep the sorted-by-name contract of prometheus.Gatherer
+	sort.Slice(families, func(i, j int) bool { return families[i].GetName() < families[j].GetName() })
+	return families, errs.MaybeUnwrap()
 }
