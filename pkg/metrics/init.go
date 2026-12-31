@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -173,29 +174,70 @@ func InitMetrics(
 	return metricsConfig, tlsProvider, metricsServerMux, nil, nil
 }
 
-// uniqueGatherers merges gatherers like prometheus.Gatherers, but skips a metric
-// family already gathered by an earlier gatherer. controller-runtime registers its
-// own Go and process collectors in crmetrics.Registry, which the default registry
-// already has; prometheus.Gatherers rejects those duplicates and the handler
-// answers every scrape with HTTP 500.
+// uniqueGatherers merges gatherers like prometheus.Gatherers, but tolerates
+// duplicates: a series whose name and label set an earlier gatherer already
+// returned is skipped, and other series of a shared family are merged. A family
+// whose type differs from the one already gathered is skipped. controller-runtime
+// registers its own Go and process collectors in crmetrics.Registry, which the
+// default registry already has; prometheus.Gatherers rejects those duplicates and
+// the handler answers every scrape with HTTP 500.
 type uniqueGatherers []prometheus.Gatherer
 
 func (g uniqueGatherers) Gather() ([]*dto.MetricFamily, error) {
-	var families []*dto.MetricFamily
-	seen := map[string]struct{}{}
+	families := map[string]*dto.MetricFamily{}
+	seriesSeen := map[string]map[string]struct{}{}
+	merged := map[string]struct{}{}
 	var errs prometheus.MultiError
 	for _, gatherer := range g {
 		mfs, err := gatherer.Gather()
 		errs.Append(err)
 		for _, mf := range mfs {
-			if _, ok := seen[mf.GetName()]; ok {
+			name := mf.GetName()
+			existing, ok := families[name]
+			if !ok {
+				families[name] = mf
+				seen := make(map[string]struct{}, len(mf.GetMetric()))
+				for _, m := range mf.GetMetric() {
+					seen[seriesKey(m)] = struct{}{}
+				}
+				seriesSeen[name] = seen
 				continue
 			}
-			seen[mf.GetName()] = struct{}{}
-			families = append(families, mf)
+			if existing.GetType() != mf.GetType() {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				key := seriesKey(m)
+				if _, dup := seriesSeen[name][key]; dup {
+					continue
+				}
+				seriesSeen[name][key] = struct{}{}
+				existing.Metric = append(existing.Metric, m)
+				merged[name] = struct{}{}
+			}
 		}
 	}
+	result := make([]*dto.MetricFamily, 0, len(families))
+	for name, mf := range families {
+		if _, ok := merged[name]; ok {
+			sort.Slice(mf.Metric, func(i, j int) bool { return seriesKey(mf.Metric[i]) < seriesKey(mf.Metric[j]) })
+		}
+		result = append(result, mf)
+	}
 	// keep the sorted-by-name contract of prometheus.Gatherer
-	sort.Slice(families, func(i, j int) bool { return families[i].GetName() < families[j].GetName() })
-	return families, errs.MaybeUnwrap()
+	sort.Slice(result, func(i, j int) bool { return result[i].GetName() < result[j].GetName() })
+	return result, errs.MaybeUnwrap()
+}
+
+// seriesKey identifies a series within its family by its label pairs, which
+// registries return sorted by label name.
+func seriesKey(m *dto.Metric) string {
+	var b strings.Builder
+	for _, l := range m.GetLabel() {
+		b.WriteString(l.GetName())
+		b.WriteByte(0xff)
+		b.WriteString(l.GetValue())
+		b.WriteByte(0xff)
+	}
+	return b.String()
 }
